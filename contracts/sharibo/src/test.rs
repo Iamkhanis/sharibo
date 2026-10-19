@@ -8,12 +8,15 @@ use core::str::FromStr;
 use soroban_sdk::testutils::Events as _;
 use soroban_sdk::Symbol;
 use soroban_sdk::{
-    crypto::bls12_381::{G1_SERIALIZED_SIZE, G2_SERIALIZED_SIZE},
+    crypto::bls12_381::{G1_SERIALIZED_SIZE, G2_SERIALIZED_SIZE, Bls12381G1Affine, Bls12381G2Affine},
     symbol_short,
     testutils::{Address as _, Ledger as _},
     BytesN, Map, TryIntoVal, U256, Val,
 };
 use std::vec::Vec as StdVec;
+
+// Use Bls12381Fr from lib (aliased to avoid ambiguity with Bn254Fr)
+use soroban_sdk::crypto::bls12_381::Bls12381Fr;
 
 // ---- BLS12-381 test fixture helpers ----
 // The vk/proof/public-signal decimal coordinates below were produced by the
@@ -27,28 +30,28 @@ use std::vec::Vec as StdVec;
 // example (stellar/soroban-examples), which also hand-copies snarkjs
 // decimal coordinates into ark_bls12_381 test fixtures.
 
-fn g1_from_coords(env: &Env, x: &str, y: &str) -> G1Affine {
+fn g1_from_coords(env: &Env, x: &str, y: &str) -> Bls12381G1Affine {
     let ark_g1 = ark_bls12_381::G1Affine::new(Fq::from_str(x).unwrap(), Fq::from_str(y).unwrap());
     let mut buf = [0u8; G1_SERIALIZED_SIZE];
     ark_g1.serialize_uncompressed(&mut buf[..]).unwrap();
-    G1Affine::from_array(env, &buf)
+    Bls12381G1Affine::from_array(env, &buf)
 }
 
-fn g2_from_coords(env: &Env, x1: &str, x2: &str, y1: &str, y2: &str) -> G2Affine {
+fn g2_from_coords(env: &Env, x1: &str, x2: &str, y1: &str, y2: &str) -> Bls12381G2Affine {
     let x = Fq2::new(Fq::from_str(x1).unwrap(), Fq::from_str(x2).unwrap());
     let y = Fq2::new(Fq::from_str(y1).unwrap(), Fq::from_str(y2).unwrap());
     let ark_g2 = ark_bls12_381::G2Affine::new(x, y);
     let mut buf = [0u8; G2_SERIALIZED_SIZE];
     ark_g2.serialize_uncompressed(&mut buf[..]).unwrap();
-    G2Affine::from_array(env, &buf)
+    Bls12381G2Affine::from_array(env, &buf)
 }
 
-fn fr_from_dec_str(env: &Env, s: &str) -> Fr {
+fn fr_from_dec_str(env: &Env, s: &str) -> Bls12381Fr {
     let ark_fr = ArkFr::from_str(s).unwrap();
     let be_bytes = ark_fr.into_bigint().to_bytes_be();
     let mut buf = [0u8; 32];
     buf[32 - be_bytes.len()..].copy_from_slice(&be_bytes);
-    Fr::from_bytes(BytesN::from_array(env, &buf))
+    Bls12381Fr::from_bytes(BytesN::from_array(env, &buf))
 }
 
 fn real_verification_key(env: &Env) -> VerificationKey {
@@ -135,19 +138,19 @@ fn real_valid_proof(env: &Env) -> Proof {
 }
 
 // Real public signals for the proof above: (nullifier_hash, root, external_nullifier).
-fn real_root(env: &Env) -> Fr {
+fn real_root(env: &Env) -> Bls12381Fr {
     fr_from_dec_str(
         env,
         "26209293814355131390889932661322725195394840191932303091376020297848638697892",
     )
 }
-fn real_nullifier_hash(env: &Env) -> Fr {
+fn real_nullifier_hash(env: &Env) -> Bls12381Fr {
     fr_from_dec_str(
         env,
         "21226719646080371019275358926522886326845061441166218142415794470695116145494",
     )
 }
-fn real_external_nullifier_round0(env: &Env) -> Fr {
+fn real_external_nullifier_round0(env: &Env) -> Bls12381Fr {
     fr_from_dec_str(
         env,
         "9916401131788634118796694467337109503795060207059715207260235684299224251787",
@@ -302,7 +305,7 @@ fn round_reuse_proof_round1(env: &Env) -> Proof {
 // Poseidon(identityNullifier, externalNullifier_round1) for the SAME
 // identity as real_nullifier_hash() — deliberately a different value
 // because externalNullifier changed, even though identityNullifier didn't.
-fn round_reuse_nullifier_hash_round1(env: &Env) -> Fr {
+fn round_reuse_nullifier_hash_round1(env: &Env) -> Bls12381Fr {
     fr_from_dec_str(
         env,
         "49427450209661096950044132594013152139023072336714402456973658706693457893626",
@@ -314,7 +317,7 @@ fn create_token(env: &Env, admin: &Address) -> Address {
         .address()
 }
 
-fn expected_external_nullifier(env: &Env, circle_id: u64, round: u32) -> Fr {
+fn expected_external_nullifier(env: &Env, circle_id: u64, round: u32) -> Bls12381Fr {
     Contract::compute_external_nullifier(env, circle_id, round)
 }
 
@@ -568,7 +571,7 @@ fn claim_reverts_on_tampered_public_input() {
     // with a different nullifier_hash means the pairing check is being
     // asked to verify a statement the proof doesn't attest to.
     let wrong_nullifier_hash =
-        real_nullifier_hash(&s.env) + Fr::from_u256(U256::from_u32(&s.env, 1));
+        real_nullifier_hash(&s.env) + Bls12381Fr::from_u256(U256::from_u32(&s.env, 1));
     let external_nullifier = real_external_nullifier_round0(&s.env);
     let proof = real_valid_proof(&s.env);
 
@@ -1490,7 +1493,7 @@ fn get_circle_meta_has_no_group_elements() {
     );
 
     // No BLS12-381 group element from the VK may appear in the meta encoding.
-    // G1Affine/G2Affine don't implement PartialEq, so compare serialised bytes.
+    // Bls12381G1Affine/Bls12381G2Affine don't implement PartialEq, so compare serialised bytes.
     for point in [
         circle.vk.alpha.to_xdr(&s.env),
         circle.vk.beta.to_xdr(&s.env),
@@ -1532,7 +1535,7 @@ fn get_vk_returns_committed_verification_key() {
     let circle = client.get_circle(&s.circle_id);
     let vk = client.get_vk(&s.circle_id);
 
-    // G1Affine/G2Affine don't implement PartialEq — compare serialised bytes.
+    // Bls12381G1Affine/Bls12381G2Affine don't implement PartialEq — compare serialised bytes.
     assert_eq!(vk.alpha.to_xdr(&s.env), circle.vk.alpha.to_xdr(&s.env), "alpha");
     assert_eq!(vk.beta.to_xdr(&s.env), circle.vk.beta.to_xdr(&s.env), "beta");
     assert_eq!(vk.gamma.to_xdr(&s.env), circle.vk.gamma.to_xdr(&s.env), "gamma");
@@ -1645,7 +1648,7 @@ fn cpu_instruction_benchmarks() {
     let mut big_vk = real_verification_key(&env);
     let pad = big_vk.ic.get(0).unwrap();
     big_vk.ic.push_back(pad);
-    let zero = Fr::from_u256(U256::from_u32(&env, 0));
+    let zero = Bls12381Fr::from_u256(U256::from_u32(&env, 0));
     let big_inputs = vec![
         &env,
         nullifier_hash,
@@ -1700,7 +1703,7 @@ fn test_nullifier_set_is_bounded_by_cycle() {
             circle.contributors = Vec::new(&env);
             circle.round_started_ledger = env.ledger().sequence();
             
-            let dummy_nullifier = Fr::from_u256(soroban_sdk::U256::from_u32(&env, i));
+            let dummy_nullifier = Bls12381Fr::from_u256(soroban_sdk::U256::from_u32(&env, i));
             circle.nullifiers.push_back(dummy_nullifier);
             if circle.round % circle.size == 0 {
                 circle.nullifiers = Vec::new(&env);
@@ -2140,6 +2143,13 @@ fn apply_fee_truncates_toward_zero() {
 fn apply_fee_rejects_out_of_range_bps() {
     let env = Env::default();
     apply_fee(&env, 10_001, 100);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #9)")] // InvalidFeeParams
+fn apply_fee_with_fee_bps_exceeds_max() {
+    let env = Env::default();
+    apply_fee(&env, MAX_FEE_BASIS_POINTS + 1, 100);
 }
 
 mod proptest_apply_fee {

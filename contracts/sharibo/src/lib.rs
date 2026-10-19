@@ -7,7 +7,7 @@ extern crate std;
 mod storage;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype,
-    crypto::bls12_381::{Fr, G1Affine, G2Affine},
+    crypto::bls12_381::{Bls12381Fr, Bls12381G1Affine, Bls12381G2Affine},
     panic_with_error, token, vec, xdr::ToXdr, Address, Bytes, Env, Vec,
 };
 
@@ -28,16 +28,16 @@ use crate::storage::{load_circle, save_circle, bump_instance, LEDGER_EXTEND_TO, 
 #[derive(Clone)]
 pub struct VerificationKey {
     /// `G1` element from the toxic-waste combination `[α]·G1`.
-    pub alpha: G1Affine,
+    pub alpha: Bls12381G1Affine,
     /// `G2` element `[β]·G2`.
-    pub beta: G2Affine,
+    pub beta: Bls12381G2Affine,
     /// `G2` element `[γ]·G2` — the public-input gate.
-    pub gamma: G2Affine,
+    pub gamma: Bls12381G2Affine,
     /// `G2` element `[δ]·G2` — the private-witness gate.
-    pub delta: G2Affine,
+    pub delta: Bls12381G2Affine,
     /// `vk_x` basis: `ic[0] + Σ pub_input_i · ic[i+1]`.
     /// Length must be exactly `number_of_public_inputs + 1`.
-    pub ic: Vec<G1Affine>,
+    pub ic: Vec<Bls12381G1Affine>,
 }
 
 /// A Groth16 proof over BLS12-381 produced by the off-chain prover.
@@ -53,11 +53,11 @@ pub struct VerificationKey {
 #[derive(Clone)]
 pub struct Proof {
     /// `A` commitment (the `π_a` G1 element).
-    pub a: G1Affine,
+    pub a: Bls12381G1Affine,
     /// `B` commitment (the `π_b` G2 element).
-    pub b: G2Affine,
+    pub b: Bls12381G2Affine,
     /// `C` commitment (the `π_c` G1 element).
-    pub c: G1Affine,
+    pub c: Bls12381G1Affine,
 }
 
 /// On-chain state for a single Semaphore-style contribution circle.
@@ -130,7 +130,7 @@ pub struct Circle {
     /// Merkle root of the member-commitment tree. Committed at creation
     /// and used as a public input to every [`Self::claim`] proof; binds
     /// the set of members who are eligible to claim.
-    pub root: Fr,
+    pub root: Bls12381Fr,
     /// Amount each [`Contract::fund`] call deposits into [`Self::pot`].
     /// All contributors pay the same fixed amount per round.
     pub contribution: i128,
@@ -156,7 +156,7 @@ pub struct Circle {
     /// Nullifier hashes used in successful claims for this circle.
     /// Embedded inside the Circle persistent entry so they inherit the
     /// continuously-extended TTL lifecycle of the circle itself (issue #254).
-    pub nullifiers: Vec<Fr>,
+    pub nullifiers: Vec<Bls12381Fr>,
     /// True once `cancel_circle` has been called; prevents any further
     /// `fund` or `claim` calls so the circle is permanently closed.
     pub cancelled: bool,
@@ -209,7 +209,7 @@ pub struct CircleMeta {
     /// [`Circle::token`].
     pub token: Address,
     /// Merkle root of the member-commitment tree. See [`Circle::root`].
-    pub root: Fr,
+    pub root: Bls12381Fr,
     /// Amount each [`Contract::fund`] call deposits into [`Circle::pot`].
     /// See [`Circle::contribution`].
     pub contribution: i128,
@@ -249,7 +249,7 @@ pub enum DataKey {
     /// Persistent-stored `bool` marker: has `(circle_id, nullifier_hash)`
     /// already been used in a successful [`Contract::claim`]? Prevents
     /// double-claims across rounds.
-    Nullifier(u64, Fr),
+    Nullifier(u64, Bls12381Fr),
     /// Pending admin proposed via `propose_admin`; cleared on `accept_admin`.
     PendingAdmin(u64),
 }
@@ -311,80 +311,6 @@ const MAX_CIRCLE_SIZE: u32 = 16;
 /// Upper bound for [`Circle::fee_bps`]: 10_000 basis points = 100% of a pot.
 /// `apply_fee` and `create_circle` share this single source of truth.
 const MAX_FEE_BASIS_POINTS: u32 = 10_000;
-
-/// Maximum number of members a circle can ever hold.
-/// This matches the Merkle tree depth in `circuits/config.json` (`levels = 4`),
-/// so the upper bound is `2^4 = 16` commitments.
-const MAX_CIRCLE_SIZE: u32 = 16;
-
-/// Minimum remaining TTL (in ledgers) that triggers an `extend_ttl` call.
-///
-/// Every write entrypoint that touches state (`create_circle`, `fund`,
-/// `claim`, `cancel_circle`, `expire_round`, `propose_admin`, `accept_admin`)
-/// calls `extend_ttl(LEDGER_THRESHOLD, LEDGER_EXTEND_TO)` on the entries it
-/// writes. The Soroban host only performs the extension when the entry's
-/// current TTL has fallen below `LEDGER_THRESHOLD`; if it is already higher,
-/// the call is a no-op. Setting this to 100 ledgers (≈ 8 minutes at
-/// ~5 s/ledger) means that any write performed in the last few minutes of a
-/// circle's live window will refresh it to the full [`LEDGER_EXTEND_TO`]
-/// budget.
-///
-/// This value only matters for entries that are being touched. A circle that
-/// sits idle longer than [`LEDGER_EXTEND_TO`] archives regardless of the
-/// threshold (see ADR 004).
-const LEDGER_THRESHOLD: u32 = 100;
-
-/// TTL (in ledgers) that persistent and instance entries are extended to on
-/// each write.
-///
-/// 500,000 ledgers × 5 s/ledger ≈ **29 days** of activity-triggered liveness.
-///
-/// # Network limits this was chosen against (re-check before mainnet)
-///
-/// Soroban's TTL ceilings are **network settings**, not protocol constants.
-/// As of 2026-09 the Stellar docs / CLI cookbook report:
-///
-/// | Setting | Testnet / Mainnet (reported) | Wall-clock (~5 s/ledger) |
-/// |---|---|---|
-/// | `max_entry_ttl` | **535,679** ledgers | ≈ 31 days |
-/// | `min_persistent_entry_ttl` | **4,096** ledgers (typical) | ≈ 5.7 hours |
-///
-/// Re-check live values with:
-/// `stellar network settings` / Horizon
-/// `https://horizon.stellar.org/` (mainnet) and
-/// `https://horizon-testnet.stellar.org/` (testnet), or the
-/// [extend-contract-wasm cookbook](https://developers.stellar.org/docs/tools/cli/cookbook/extend-contract-wasm).
-/// If the network ceiling drops below this constant, every `extend_ttl` call
-/// silently clamps to the ceiling — the contract assumes the wrong lifetime
-/// with no error.
-///
-/// `LEDGER_EXTEND_TO` is intentionally set just below the documented
-/// `max_entry_ttl` ceiling to leave a small safety margin while still giving
-/// circles close to the maximum window.
-///
-/// [`Circle::round_deadline_ledgers`] is validated at create time to be
-/// strictly less than this value (0 = "no deadline" is allowed), so a round
-/// deadline can never outlive the Circle entry that `expire_round` needs.
-///
-/// If a circle goes dormant (no write entrypoint) for longer than this
-/// window, its persistent entry will be archived. An operator must then
-/// submit a `RestoreFootprintOp` (via `stellar contract restore`) before any
-/// further interaction is possible. See `contracts/README.md §Storage
-/// lifetime` and `docs/adr/004-storage-archival.md`.
-const LEDGER_EXTEND_TO: u32 = 500_000;
-
-// Compile-time sanity check: the threshold at which we re-extend must be
-// strictly less than the target we extend to, or the extension can never
-// make progress. Also pin that the extend target stays below the documented
-// network max_entry_ttl (535_679) so a silent clamp cannot happen unnoticed.
-const _: () = assert!(
-    LEDGER_THRESHOLD < LEDGER_EXTEND_TO,
-    "LEDGER_THRESHOLD must be strictly less than LEDGER_EXTEND_TO",
-);
-const _: () = assert!(
-    LEDGER_EXTEND_TO < 535_679,
-    "LEDGER_EXTEND_TO must stay strictly below documented max_entry_ttl (535_679)",
-);
 
 /// Sharibo contract: permissionless Semaphore-style contribution circles on
 /// Soroban.
@@ -460,7 +386,7 @@ impl Contract {
         env: Env,
         admin: Address,
         token: Address,
-        root: Fr,
+        root: Bls12381Fr,
         contribution: i128,
         size: u32,
         round_deadline_ledgers: u32,
@@ -691,8 +617,8 @@ impl Contract {
         env: Env,
         circle_id: u64,
         recipient: Address,
-        nullifier_hash: Fr,
-        external_nullifier: Fr,
+        nullifier_hash: Bls12381Fr,
+        external_nullifier: Bls12381Fr,
         proof: Proof,
     ) {
         let mut circle = load_active_circle(&env, circle_id);
@@ -960,7 +886,7 @@ impl Contract {
     ///
     /// `true` if the nullifier has ever been used in a successful claim for
     /// this circle (any round); the associated identity cannot claim again.
-    pub fn has_claimed(env: Env, circle_id: u64, nullifier_hash: Fr) -> bool {
+    pub fn has_claimed(env: Env, circle_id: u64, nullifier_hash: Bls12381Fr) -> bool {
         let key = DataKey::Circle(circle_id);
         if let Some(circle) = env.storage().persistent().get::<_, Circle>(&key) {
             circle.nullifiers.contains(&nullifier_hash)
@@ -1208,7 +1134,7 @@ impl Contract {
     // silent until the contract rejects the client's proof with WrongRoundTag.
     // Binds a proof to (circle_id, round) with SHA-256 (a native, accelerated
     // Soroban host function), reduced into the BLS12-381 scalar field via
-    // `Fr::from_bytes` (which reduces mod r automatically). This is a
+    // `Bls12381Fr::from_bytes` (which reduces mod r automatically). This is a
     // deliberate, permanent choice, not a placeholder: Soroban has no native
     // Poseidon host function, so hashing this check with Poseidon would mean
     // hand-porting a Poseidon permutation into pure Rust for no security
@@ -1217,24 +1143,24 @@ impl Contract {
     // circuit's constraint system (commitment + nullifierHash), where a
     // SNARK-unfriendly hash like SHA-256 would cost far more constraints.
     // See docs/wire-format.md (round-tag bytes).
-    fn compute_external_nullifier(env: &Env, circle_id: u64, round: u32) -> Fr {
+    fn compute_external_nullifier(env: &Env, circle_id: u64, round: u32) -> Bls12381Fr {
         let mut bytes = Bytes::new(env);
         bytes.extend_from_array(&circle_id.to_be_bytes());
         bytes.extend_from_array(&round.to_be_bytes());
         let digest = env.crypto().sha256(&bytes).to_bytes();
-        Fr::from_bytes(digest)
+        Bls12381Fr::from_bytes(digest)
     }
 
     // Compute a SHA-256-based hash of the recipient address serialized to
-    // XDR, reduced into the scalar field (Fr). Mirrors the client's
+    // XDR, reduced into the scalar field (Bls12381Fr). Mirrors the client's
     // `computeRecipientHash` so both sides bind the proof to the same
     // recipient representation.
-    fn compute_recipient_hash(env: &Env, recipient: &Address) -> Fr {
+    fn compute_recipient_hash(env: &Env, recipient: &Address) -> Bls12381Fr {
         // Serialize the recipient address to its canonical XDR encoding, so
         // both sides hash exactly the same bytes.
         let bytes: Bytes = recipient.clone().to_xdr(env);
         let digest = env.crypto().sha256(&bytes).to_bytes();
-        Fr::from_bytes(digest)
+        Bls12381Fr::from_bytes(digest)
     }
 
     // Real on-chain Groth16 verification over BLS12-381, using Soroban's
@@ -1253,7 +1179,7 @@ impl Contract {
         env: &Env,
         vk: &VerificationKey,
         proof: &Proof,
-        public_inputs: &Vec<Fr>,
+        public_inputs: &Vec<Bls12381Fr>,
     ) -> bool {
         if public_inputs.len() + 1 != vk.ic.len() {
             return false;
